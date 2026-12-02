@@ -29,7 +29,7 @@ export class EngagementService {
       ? Prisma.sql`u.role = 'STUDENT' AND u."schoolId" = ${schoolId}`
       : Prisma.sql`u.role = 'STUDENT'`;
 
-    const [students, activity, lastSeenRows, trackingRows, appTrackingRows] = await Promise.all([
+    const [students, activity, lastSeenRows, trackingRows, appTrackingRows, liveSinceSetting] = await Promise.all([
       this.prisma.user.findMany({
         where: { role: 'STUDENT', ...(schoolId ? { schoolId } : {}) },
         select: {
@@ -57,7 +57,11 @@ export class EngagementService {
         SELECT to_char(min("day"), 'YYYY-MM-DD') AS "first" FROM user_daily_activity`,
       this.prisma.$queryRaw<{ first: Date | null }[]>`
         SELECT min("occurredAt") AS "first" FROM analytics_events`,
+      // Set by prisma/backfill-activity.ts: days before it were reconstructed.
+      this.prisma.globalSetting.findUnique({ where: { key: 'analytics.liveTrackingSince' } }),
     ]);
+    const activitySince = trackingRows[0]?.first ?? null;
+    const liveSince = liveSinceSetting?.value ?? activitySince;
 
     const userMetrics = computeEngagement({
       today,
@@ -74,7 +78,7 @@ export class EngagementService {
       })),
       activity,
       lastSeen: new Map(lastSeenRows.map((r) => [r.userId, new Date(r.lastSeenAt)])),
-      trackingStartDay: trackingRows[0]?.first ?? null,
+      trackingStartDay: activitySince,
       inactiveDays,
       seriesDays: Math.min(days, 60),
     });
@@ -179,10 +183,15 @@ export class EngagementService {
       today,
       range: { days, from: rangeStartDay, to: today },
       tracking: {
-        activitySince: trackingRows[0]?.first ?? null,
+        activitySince,
+        liveSince,
         appEventsSince: appTrackingRows[0]?.first ? new Date(appTrackingRows[0].first).toISOString() : null,
       },
       ...userMetrics,
+      activeSeries: userMetrics.activeSeries.map((d) => ({
+        ...d,
+        reconstructed: liveSince != null && d.day < liveSince,
+      })),
       usage: {
         sections: sections.map((r) => ({
           section: r.section,
