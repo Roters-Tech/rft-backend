@@ -1,6 +1,9 @@
 import { Controller, Post, Get, Body, Headers, UseGuards, Request, HttpCode } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { Role } from '@prisma/client';
 
 @Controller('payments')
 export class PaymentsController {
@@ -24,7 +27,9 @@ export class PaymentsController {
     return this.paymentsService.verifyPayment(reference);
   }
 
-  @UseGuards(JwtAuthGuard)
+  // Grants an unlock without payment, so it is for super-admin testing only.
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.SUPER_ADMIN)
   @Post('mock-purchase')
   mockPurchase(@Body() data: { itemId: string; itemType: string; amount?: number }, @Request() req: any) {
     const userId = req.user.userId || req.user.id;

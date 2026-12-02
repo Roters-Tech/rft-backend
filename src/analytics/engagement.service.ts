@@ -178,6 +178,8 @@ export class EngagementService {
     const downloads = materialCount('material_download');
     const s = sessions[0] ?? {};
 
+    const payments = await this.getPayments(userScope, rangeFrom);
+
     return {
       generatedAt: new Date().toISOString(),
       today,
@@ -265,6 +267,140 @@ export class EngagementService {
           };
         }),
       },
+      payments,
+    };
+  }
+
+  /**
+   * Student payments for materials (Paystack). Amounts are in naira.
+   * "Pending" payments were started but never confirmed (abandoned or failed
+   * checkouts). Test purchases made through /payments/mock-purchase are excluded.
+   */
+  private async getPayments(userScope: Prisma.Sql, rangeFrom: Date) {
+    // Payment rows for students, joined to the material they were for. The
+    // material's own type wins over the app-supplied itemType, which is not
+    // always accurate.
+    const base = Prisma.sql`
+      FROM "Payment" p
+      JOIN users u ON u.id = p."userId"
+      LEFT JOIN "Content" c ON c.id = p."itemId"
+      LEFT JOIN "Department" d ON d.id = u."departmentId"
+      WHERE ${userScope} AND p."itemType" <> 'SUBSCRIPTION' AND p.reference NOT LIKE 'mock_ref_%'`;
+    const kind = Prisma.sql`COALESCE(c.type, CASE p."itemType" WHEN 'PAST_QUESTION' THEN 'past_question' ELSE 'resource' END)`;
+
+    const [totals, series, byType, top, byDept, recent] = await Promise.all([
+      this.prisma.$queryRaw<any[]>`
+        SELECT
+          count(*) FILTER (WHERE p.status = 'success' AND p."createdAt" >= ${rangeFrom})::int AS "purchases",
+          COALESCE(sum(p.amount) FILTER (WHERE p.status = 'success' AND p."createdAt" >= ${rangeFrom}), 0)::float8 AS "revenue",
+          count(DISTINCT p."userId") FILTER (WHERE p.status = 'success' AND p."createdAt" >= ${rangeFrom})::int AS "buyers",
+          count(*) FILTER (WHERE p."createdAt" >= ${rangeFrom})::int AS "attempts",
+          count(*) FILTER (WHERE p.status <> 'success' AND p."createdAt" >= ${rangeFrom})::int AS "incomplete",
+          COALESCE(sum(p.amount) FILTER (WHERE p.status <> 'success' AND p."createdAt" >= ${rangeFrom}), 0)::float8 AS "incompleteValue",
+          count(*) FILTER (WHERE p.status = 'success')::int AS "purchasesAllTime",
+          COALESCE(sum(p.amount) FILTER (WHERE p.status = 'success'), 0)::float8 AS "revenueAllTime",
+          count(DISTINCT p."userId") FILTER (WHERE p.status = 'success')::int AS "buyersAllTime"
+        ${base}`,
+      this.prisma.$queryRaw<any[]>`
+        SELECT to_char((p."createdAt" + interval '1 hour')::date, 'YYYY-MM-DD') AS day,
+               COALESCE(sum(p.amount) FILTER (WHERE p.status = 'success'), 0)::float8 AS revenue,
+               count(*) FILTER (WHERE p.status = 'success')::int AS purchases,
+               count(*) FILTER (WHERE p.status <> 'success')::int AS incomplete
+        ${base} AND p."createdAt" >= ${rangeFrom}
+        GROUP BY 1 ORDER BY 1`,
+      this.prisma.$queryRaw<any[]>`
+        SELECT ${kind} AS "contentType",
+               count(*) FILTER (WHERE p.status = 'success')::int AS purchases,
+               COALESCE(sum(p.amount) FILTER (WHERE p.status = 'success'), 0)::float8 AS revenue,
+               count(*) FILTER (WHERE p.status <> 'success')::int AS incomplete
+        ${base} AND p."createdAt" >= ${rangeFrom}
+        GROUP BY 1 ORDER BY revenue DESC`,
+      this.prisma.$queryRaw<any[]>`
+        SELECT p."itemId", max(c.title) AS title, max(${kind}) AS "contentType",
+               max(c."courseId") AS "courseId",
+               (max(c.id) IS NULL) AS deleted,
+               count(*) FILTER (WHERE p.status = 'success')::int AS purchases,
+               COALESCE(sum(p.amount) FILTER (WHERE p.status = 'success'), 0)::float8 AS revenue,
+               count(DISTINCT p."userId") FILTER (WHERE p.status = 'success')::int AS buyers,
+               count(*) FILTER (WHERE p.status <> 'success')::int AS incomplete,
+               max(p.amount)::int AS price
+        ${base} AND p."createdAt" >= ${rangeFrom}
+        GROUP BY p."itemId"
+        ORDER BY revenue DESC, purchases DESC, incomplete DESC LIMIT 20`,
+      this.prisma.$queryRaw<any[]>`
+        SELECT COALESCE(d.name, 'No department') AS department,
+               count(DISTINCT p."userId") FILTER (WHERE p.status = 'success')::int AS buyers,
+               count(*) FILTER (WHERE p.status = 'success')::int AS purchases,
+               COALESCE(sum(p.amount) FILTER (WHERE p.status = 'success'), 0)::float8 AS revenue
+        ${base} AND p."createdAt" >= ${rangeFrom}
+        GROUP BY 1 ORDER BY revenue DESC, purchases DESC`,
+      this.prisma.$queryRaw<any[]>`
+        SELECT p.id, p.amount::int AS amount, p.status, p."createdAt", p."itemId",
+               u."fullName" AS student, c.title, ${kind} AS "contentType", (c.id IS NULL) AS deleted
+        ${base} AND p."createdAt" >= ${rangeFrom}
+        ORDER BY p."createdAt" DESC LIMIT 50`,
+    ]);
+
+    const courseIds = [...new Set(top.map((t) => t.courseId).filter(Boolean))] as string[];
+    const courses = courseIds.length
+      ? await this.prisma.course.findMany({ where: { id: { in: courseIds } }, select: { id: true, code: true } })
+      : [];
+    const courseCode = new Map(courses.map((c) => [c.id, c.code]));
+    const t = totals[0] ?? {};
+    const attempts = num(t.attempts);
+
+    return {
+      purchases: num(t.purchases),
+      revenue: num(t.revenue),
+      buyers: num(t.buyers),
+      attempts,
+      incomplete: num(t.incomplete),
+      incompleteValue: num(t.incompleteValue),
+      completionRate: attempts ? Math.round((num(t.purchases) / attempts) * 1000) / 10 : null,
+      allTime: {
+        purchases: num(t.purchasesAllTime),
+        revenue: num(t.revenueAllTime),
+        buyers: num(t.buyersAllTime),
+      },
+      series: series.map((r) => ({
+        day: r.day,
+        revenue: num(r.revenue),
+        purchases: num(r.purchases),
+        incomplete: num(r.incomplete),
+      })),
+      byType: byType.map((r) => ({
+        contentType: r.contentType,
+        purchases: num(r.purchases),
+        revenue: num(r.revenue),
+        incomplete: num(r.incomplete),
+      })),
+      top: top.map((r) => ({
+        itemId: r.itemId,
+        title: r.deleted ? 'Deleted material' : (r.title ?? 'Untitled'),
+        deleted: !!r.deleted,
+        contentType: r.contentType,
+        courseCode: r.courseId ? (courseCode.get(r.courseId) ?? null) : null,
+        price: num(r.price),
+        purchases: num(r.purchases),
+        buyers: num(r.buyers),
+        revenue: num(r.revenue),
+        incomplete: num(r.incomplete),
+      })),
+      byDepartment: byDept.map((r) => ({
+        department: r.department,
+        buyers: num(r.buyers),
+        purchases: num(r.purchases),
+        revenue: num(r.revenue),
+      })),
+      recent: recent.map((r) => ({
+        id: r.id,
+        student: r.student,
+        title: r.deleted ? 'Deleted material' : (r.title ?? 'Untitled'),
+        contentType: r.contentType,
+        amount: num(r.amount),
+        status: r.status === 'success' ? 'success' : 'incomplete',
+        createdAt: new Date(r.createdAt).toISOString(),
+      })),
     };
   }
 }
