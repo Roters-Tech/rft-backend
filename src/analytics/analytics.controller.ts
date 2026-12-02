@@ -41,19 +41,17 @@ export class AnalyticsController {
   /**
    * Student engagement: registrations, DAU/WAU/MAU, retention, inactivity,
    * section usage, session duration and material views/downloads.
-   * School admins always get their own school; super admins may pass schoolId
-   * or omit it for every school.
+   * Super admins only; pass schoolId for one school or omit it for all.
    */
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.SUPER_ADMIN, Role.SCHOOL_ADMIN)
+  @Roles(Role.SUPER_ADMIN)
   @Get('engagement')
   getEngagement(
-    @Request() req: any,
     @Query('schoolId') querySchoolId?: string,
     @Query('days') daysParam?: string,
     @Query('inactiveDays') inactiveParam?: string,
   ) {
-    const schoolId = req.user.role === Role.SCHOOL_ADMIN ? req.user.schoolId : querySchoolId || null;
+    const schoolId = querySchoolId || null;
     const days = ALLOWED_RANGES.includes(Number(daysParam)) ? Number(daysParam) : 30;
     const inactive = Number(inactiveParam);
     const inactiveDays = Number.isInteger(inactive) && inactive >= 1 && inactive <= 60 ? inactive : 7;
