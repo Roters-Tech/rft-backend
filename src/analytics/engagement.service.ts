@@ -122,15 +122,16 @@ export class EngagementService {
                  count(*)::int AS "allTime",
                  count(DISTINCT e."userId")::int AS "usersAllTime"
           FROM analytics_events e JOIN users u ON u.id = e."userId"
-          WHERE ${userScope} AND e.type IN ('material_view', 'material_view_failed', 'material_download')
+          WHERE ${userScope} AND e.type IN ('material_view', 'material_preview', 'material_view_failed', 'material_download')
           GROUP BY e.type`,
         this.prisma.$queryRaw<any[]>`
           SELECT to_char((e."occurredAt" + interval '1 hour')::date, 'YYYY-MM-DD') AS day,
                  count(*) FILTER (WHERE e.type = 'material_view')::int AS views,
                  count(*) FILTER (WHERE e.type = 'material_download')::int AS downloads,
+                 count(*) FILTER (WHERE e.type = 'material_preview')::int AS previews,
                  count(*) FILTER (WHERE e.type = 'material_view_failed')::int AS failed
           FROM analytics_events e JOIN users u ON u.id = e."userId"
-          WHERE ${userScope} AND e.type IN ('material_view', 'material_view_failed', 'material_download')
+          WHERE ${userScope} AND e.type IN ('material_view', 'material_preview', 'material_view_failed', 'material_download')
             AND e."occurredAt" >= ${rangeFrom}
           GROUP BY 1 ORDER BY 1`,
         this.prisma.$queryRaw<any[]>`
@@ -138,12 +139,13 @@ export class EngagementService {
                  max(e."contentId") AS "contentId",
                  max(e."contentTitle") AS "contentTitle",
                  count(*) FILTER (WHERE e.type = 'material_view')::int AS views,
+                 count(*) FILTER (WHERE e.type = 'material_preview')::int AS previews,
                  count(*) FILTER (WHERE e.type = 'material_download')::int AS downloads,
                  count(DISTINCT e."userId") FILTER (WHERE e.type = 'material_view')::int AS viewers
           FROM analytics_events e JOIN users u ON u.id = e."userId"
-          WHERE ${userScope} AND e.type IN ('material_view', 'material_download')
+          WHERE ${userScope} AND e.type IN ('material_view', 'material_preview', 'material_download')
             AND e."occurredAt" >= ${rangeFrom}
-          GROUP BY 1 ORDER BY views DESC, downloads DESC LIMIT 15`,
+          GROUP BY 1 ORDER BY views DESC, downloads DESC, previews DESC LIMIT 15`,
         this.prisma.$queryRaw<any[]>`
           SELECT COALESCE(c.type, 'unknown') AS "contentType",
                  count(*) FILTER (WHERE e.type = 'material_view')::int AS views,
@@ -167,6 +169,7 @@ export class EngagementService {
 
     const materialCount = (type: string) => materials.find((m) => m.type === type) ?? {};
     const views = materialCount('material_view');
+    const previews = materialCount('material_preview');
     const failed = materialCount('material_view_failed');
     const downloads = materialCount('material_download');
     const s = sessions[0] ?? {};
@@ -215,12 +218,14 @@ export class EngagementService {
       materials: {
         views: num(views.inRange),
         viewers: num(views.usersInRange),
+        previews: num(previews.inRange),
         failedViews: num(failed.inRange),
         downloads: num(downloads.inRange),
         downloaders: num(downloads.usersInRange),
         allTime: {
           views: num(views.allTime),
           viewers: num(views.usersAllTime),
+          previews: num(previews.allTime),
           failedViews: num(failed.allTime),
           downloads: num(downloads.allTime),
           downloaders: num(downloads.usersAllTime),
@@ -229,6 +234,7 @@ export class EngagementService {
           day: r.day,
           views: num(r.views),
           downloads: num(r.downloads),
+          previews: num(r.previews),
           failed: num(r.failed),
         })),
         byType: materialsByType.map((r) => ({
@@ -244,6 +250,7 @@ export class EngagementService {
             contentType: c?.type ?? null,
             courseCode: c?.course?.code ?? null,
             views: num(m.views),
+            previews: num(m.previews),
             downloads: num(m.downloads),
             viewers: num(m.viewers),
           };

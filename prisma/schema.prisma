@@ -446,7 +446,7 @@ model AppSession {
 }
 
 // Discrete events reported by the mobile app.
-// type: "screen" | "material_view" | "material_view_failed" | "material_download"
+// type: "screen" | "material_view" | "material_preview" | "material_view_failed" | "material_download"
 model AnalyticsEvent {
   id           String   @id
   userId       String

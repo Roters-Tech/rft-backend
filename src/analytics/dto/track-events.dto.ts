@@ -18,6 +18,7 @@ import {
 export const TRACKED_EVENT_TYPES = [
   'screen',
   'material_view',
+  'material_preview',
   'material_view_failed',
   'material_download',
 ] as const;
